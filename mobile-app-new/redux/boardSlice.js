@@ -3,23 +3,27 @@ import { createSlice } from '@reduxjs/toolkit';
 const boardSlice = createSlice({
   name: 'board',
   initialState: {
-    paths: [],
+    paths: [], // Array of SVG path strings
   },
   reducers: {
-    // Used when re-joining a room to load MongoDB data
+    // 1. REPLACEMENT: Used for Room Switching & Initial Persistence Load
     setPaths: (state, action) => {
-      state.paths = action.payload;
+      // action.payload should be an array of strings from MongoDB Atlas
+      state.paths = action.payload; 
     },
-    // Used for real-time sync
+
+    // 2. ADDITION: Used for Real-time Sync & local drawing
     addRemotePath: (state, action) => {
+      // action.payload is a single SVG path string
       state.paths.push(action.payload);
     },
-    // This is the one preventing the "Leave" crash
-    clearPaths: (state) => {
+
+    // 3. CLEANUP: Optional helper to clear the board manually
+    clearBoard: (state) => {
       state.paths = [];
     },
   },
 });
 
-export const { setPaths, addRemotePath, clearPaths } = boardSlice.actions;
+export const { setPaths, addRemotePath, clearBoard } = boardSlice.actions;
 export default boardSlice.reducer;

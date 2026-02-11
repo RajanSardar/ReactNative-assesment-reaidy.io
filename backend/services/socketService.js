@@ -1,46 +1,60 @@
-const Board = require('../models/Board');
+// Path: backend/services/socketService.js
+const Board = require("../models/Board"); 
 
 const socketService = (io) => {
-    io.on('connection', (socket) => {
-        console.log('User Connected:', socket.id);
+  io.on("connection", (socket) => {
+    console.log("✔ New Device Connected:", socket.id);
 
-        // 1. When a user joins, find the board and send existing strokes
-        socket.on('join-room', async (roomId) => {
-            socket.join(roomId);
-            try {
-                const board = await Board.findOne({ roomId });
-                if (board && board.strokes.length > 0) {
-                    socket.emit('load-board', board.strokes);
-                }
-            } catch (err) {
-                console.error("Error loading board:", err);
-            }
-        });
+    socket.on("join-room", async (roomId) => {
+      const roomStr = String(roomId);
 
-        // 2. Real-time broadcast
-        socket.on('draw-stroke', (data) => {
-            socket.to(data.roomId).emit('draw-stroke', data.stroke);
-        });
+      // Force isolation: Leave old rooms
+      const currentRooms = Array.from(socket.rooms);
+      currentRooms.forEach((room) => {
+        if (room !== socket.id) socket.leave(room);
+      });
 
-        // 3. PERSISTENCE: Save to MongoDB
-        socket.on('save-drawing', async (data) => {
-    try {
-        const updatedBoard = await Board.findOneAndUpdate(
-            { roomId: data.roomId.toString() }, // Ensure roomId is a string
-            { 
-                $push: { strokes: data.stroke }, 
-                $set: { lastUpdated: Date.now() } 
-            },
-            { upsert: true, new: true } 
-        );
-        console.log(`Saved to DB. Room ${data.roomId} now has ${updatedBoard.strokes.length} strokes.`);
-    } catch (err) {
-        console.error("DB Save Error:", err);
-    }
+      socket.join(roomStr);
+      console.log(`👤 Socket ${socket.id} joined Room: ${roomStr}`);
+
+      try {
+        const board = await Board.findOne({ roomId: roomStr });
+        if (board) {
+          socket.emit("load-board", { strokes: board.strokes }); 
+        }
+      } catch (err) {
+        console.error("❌ Join Error:", err.message);
+      }
+    });
+
+    // CRITICAL: THE COLLABORATION TRIGGER
+    // Path: backend/services/socketService.js
+
+socket.on("draw-stroke", async (data) => {
+  const { roomId, stroke } = data;
+  if (!roomId || !stroke) return;
+
+  const roomStr = String(roomId);
+
+  // BROADCAST: Use 'socket.to' to send to everyone in the room EXCEPT the sender
+  socket.to(roomStr).emit("draw-stroke", stroke);
+  
+  console.log(`📡 Stroke broadcasted from ${socket.id} to Room ${roomStr}`);
+
+  // PERSIST: Keep this for later once collaboration is verified
+  try {
+    await Board.findOneAndUpdate(
+      { roomId: roomStr },
+      { $push: { strokes: stroke } },
+      { upsert: true }
+    );
+  } catch (err) {
+    console.error("❌ Persistence Error:", err.message);
+  }
 });
 
-        socket.on('disconnect', () => console.log('User Disconnected'));
-    });
+    socket.on("disconnect", () => console.log("🔌 Device Disconnected"));
+  });
 };
 
 module.exports = socketService;

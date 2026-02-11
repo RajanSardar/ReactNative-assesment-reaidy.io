@@ -1,86 +1,145 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { View, StyleSheet, PanResponder } from 'react-native';
+import React, { useRef, useState, useEffect } from 'react';
+import { View, StyleSheet, Text, PanResponder } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
-import { useSelector, useDispatch } from 'react-redux';
-// Ensure these actions are exported from your boardSlice.js
-import { addRemotePath, setPaths, clearPaths } from '../redux/boardSlice';
+import { useDispatch, useSelector } from 'react-redux';
+import { addRemotePath, setPaths } from '../redux/boardSlice';
 import io from 'socket.io-client';
 
 const WhiteboardCanvas = ({ roomId }) => {
   const dispatch = useDispatch();
   const paths = useSelector((state) => state.board.paths);
   const [currentPath, setCurrentPath] = useState([]);
-  const socketRef = useRef();
+  
+  // Refs ensure the logic always uses the LATEST values without re-renders
+  const pathRef = useRef([]); 
+  const socketRef = useRef(null);
+  const roomIdRef = useRef(roomId);
+
+  // Sync the ref with the roomId prop whenever it changes
+  useEffect(() => {
+    roomIdRef.current = roomId;
+  }, [roomId]);
 
   useEffect(() => {
-  const socket = io('http://192.168.0.109:3000');
-  socketRef.current = socket;
+    // 1. Reset local board state to prevent ghost drawings from previous rooms
+    dispatch(setPaths([]));
 
-  socket.on('connect', () => {
-    console.log("Connected to server. Joining room:", roomId);
-    socket.emit('join-room', roomId);
-  });
+    // 2. Establish Socket Connection 
+    // Use 10.0.2.2 for Android emulators to reach the host server
+    const socket = io('http://10.0.2.2:3000', {
+      transports: ['websocket'], 
+      forceNew: true, // Ensures a fresh connection for each room
+    }); 
+    socketRef.current = socket;
 
-  socket.on('load-board', (savedStrokes) => {
-    console.log("Persistence Triggered: Received", savedStrokes.length, "strokes");
-    dispatch(setPaths(savedStrokes)); // This must update the Redux store
-  });
+    socket.on('connect', () => {
+      console.log(' Connected to Server:', socket.id);
+      socket.emit('join-room', roomId);
+    });
 
-  socket.on('draw-stroke', (stroke) => {
-    dispatch(addRemotePath(stroke));
-  });
+    // 3. LISTEN: Remote drawing synchronization
+    socket.on('draw-stroke', (remoteStroke) => {
+      console.log(' Collaborative stroke received');
+      dispatch(addRemotePath(remoteStroke));
+    });
 
-  return () => {
-    socket.disconnect();
-    dispatch(clearPaths());
-  };
-}, [roomId, dispatch]);
+    // 4. RESTORE: Load history if any exists in Atlas
+    socket.on('load-board', (data) => {
+      if (data && data.strokes) {
+        console.log(` Loaded ${data.strokes.length} strokes`);
+        dispatch(setPaths(data.strokes));
+      }
+    });
+
+    return () => {
+      console.log(' Disconnecting from room:', roomId);
+      socket.disconnect();
+    };
+  }, [roomId, dispatch]);
 
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
-      onPanResponderMove: (event, gestureState) => {
-        // Track finger movement
-        const newPoint = `${gestureState.moveX},${gestureState.moveY}`;
-        setCurrentPath((prev) => [...prev, newPoint]);
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderMove: (event) => {
+        const { locationX, locationY } = event.nativeEvent;
+        if (locationX !== undefined && locationY !== undefined) {
+          const newPoint = `${locationX.toFixed(1)},${locationY.toFixed(1)}`;
+          pathRef.current.push(newPoint);
+          setCurrentPath((prev) => [...prev, newPoint]);
+        }
       },
       onPanResponderRelease: () => {
-        if (currentPath.length > 0) {
-          const stroke = currentPath.join(' ');
-          const data = { roomId, stroke };
-
-          // Real-time broadcast
-          socketRef.current.emit('draw-stroke', data);
-
-          // Save to MongoDB Persistence
-          socketRef.current.emit('save-drawing', data); 
+        if (pathRef.current.length > 1 && socketRef.current) {
+          // Construct the SVG path string
+          const strokeData = `M ${pathRef.current.join(' L ')}`;
           
-          // Update local UI state via Redux
-          dispatch(addRemotePath(stroke));
-          setCurrentPath([]);
+          // A. Update local UI immediately
+          dispatch(addRemotePath(strokeData)); 
+
+          // B. EMIT: Send with room context for collaboration
+          const payload = { 
+            roomId: String(roomIdRef.current), 
+            stroke: strokeData 
+          };
+          
+          socketRef.current.emit('draw-stroke', payload);
+          console.log(' Broadcasted to Room:', roomIdRef.current);
         }
-      }
+        
+        // Clean up temporary local drawing state
+        pathRef.current = [];
+        setCurrentPath([]);
+      },
     })
   ).current;
 
   return (
-    <View style={styles.container} {...panResponder.panHandlers}>
-      <Svg style={StyleSheet.absoluteFill}>
-        {/* Render persistent strokes from Redux */}
-        {paths.map((path, index) => (
-          <Path key={index} d={`M ${path}`} stroke="black" strokeWidth={3} fill="none" />
-        ))}
-        {/* Render the line currently being drawn */}
-        {currentPath.length > 0 && (
-          <Path d={`M ${currentPath.join(' ')}`} stroke="red" strokeWidth={3} fill="none" />
-        )}
-      </Svg>
+    <View style={styles.container}>
+      <View style={styles.header}>
+        <View>
+          <Text style={styles.statusText}>Room: {roomId}</Text>
+          <Text style={styles.collabText}>● Online Collaboration</Text>
+        </View>
+      </View>
+      <View style={styles.canvasContainer} {...panResponder.panHandlers}>
+        <Svg style={StyleSheet.absoluteFill} pointerEvents="none">
+          {paths.map((path, index) => (
+            <Path 
+              key={`path-${index}`} 
+              d={path} 
+              stroke="black" 
+              strokeWidth={3} 
+              fill="none" 
+              strokeLinecap="round" 
+              strokeLinejoin="round" 
+            />
+          ))}
+          {currentPath.length > 0 && (
+            <Path 
+              d={`M ${currentPath.join(' L ')}`} 
+              stroke="red" 
+              strokeWidth={3} 
+              fill="none" 
+              strokeLinecap="round" 
+            />
+          )}
+        </Svg>
+      </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff' },
+  header: { 
+    paddingTop: 50, paddingBottom: 10, paddingHorizontal: 20, 
+    flexDirection: 'row', justifyContent: 'space-between',
+    backgroundColor: '#f8f9fa', borderBottomWidth: 1, borderColor: '#ddd'
+  },
+  statusText: { fontWeight: 'bold' },
+  collabText: { fontSize: 11, color: 'green', fontWeight: '600', marginTop: 2 },
+  canvasContainer: { flex: 1 }
 });
 
 export default WhiteboardCanvas;
