@@ -1,0 +1,9 @@
+backend/node_modules/
+backend/.env
+
+mobile-app-new/node_modules/
+mobile-app-new/.expo/
+mobile-app-new/npm-debug.log*
+
+.DS_Store
+Thumbs.db
